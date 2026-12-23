@@ -14,6 +14,8 @@ ADDRESS = sys.argv[1] if len(sys.argv) > 1 else '127.0.0.1'
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 18770
 IMAGES = sys.argv[3] if len(sys.argv) > 3 else None
 TOKEN = open(os.path.join(os.environ['LOCALAPPDATA'], 'td_tool_light', 'token.txt')).read().strip()
+KEY_FILE = os.path.join(os.environ['LOCALAPPDATA'], 'td_tool_light', 'password.key')
+KEY = open(KEY_FILE).read().strip()  # The computer needs a password before testing
 GOOD = {'Authorization': f'Bearer {TOKEN}', 'Content-Type': 'application/json'}
 results = []
 
@@ -80,12 +82,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import text_peers  # noqa: E402
 own = next((a for a in socket.gethostbyname_ex(socket.gethostname())[2] if a.startswith('100.')), '127.0.0.1')
 ping = {'jsonrpc': '2.0', 'id': 1, 'method': 'td_light/identity'}
-check('signed call', text_peers.call(TOKEN, own, PORT, ping)['computer'] == socket.gethostname())
+check('signed call', text_peers.call(KEY, own, PORT, ping)['computer'] == socket.gethostname())
 try:
     text_peers.call('x' * 43, own, PORT, ping)
     check('another key is noticed', False)
 except text_peers.PeerError as e:
-    check('another key is noticed', 'different key' in str(e), e)
+    check('another key is noticed', 'different' in str(e), e)
 
 
 def signed(key, address, body, sent=None, number=None):
@@ -95,11 +97,11 @@ def signed(key, address, body, sent=None, number=None):
     return post(sent or body, {**GOOD, 'Authorization': header}, address=own)[0], number
 
 
-status, used = signed(TOKEN, own, ping)
-check('signature accepted once', status == 200 and signed(TOKEN, own, ping, number=used)[0] == 401)
+status, used = signed(KEY, own, ping)
+check('signature accepted once', status == 200 and signed(KEY, own, ping, number=used)[0] == 401)
 check('signature with another key gives 401', signed('x' * 43, own, ping)[0] == 401)
-check('signature for another address gives 401', signed(TOKEN, '100.64.0.1', ping)[0] == 401)
-check('changed request gives 401', signed(TOKEN, own, ping, sent=hello)[0] == 401)
+check('signature for another address gives 401', signed(KEY, '100.64.0.1', ping)[0] == 401)
+check('changed request gives 401', signed(KEY, own, ping, sent=hello)[0] == 401)
 check('hello from a web page is refused', post('', {'Origin': 'https://example.com'}, '/hello?a', 'GET')[0] in (401, 403))
 
 seen = []
@@ -114,7 +116,7 @@ class Stranger(http.server.BaseHTTPRequestHandler):
 stranger = http.server.HTTPServer(('127.0.0.1', 0), Stranger)
 threading.Thread(target=stranger.serve_forever, daemon=True).start()
 content, failed = tool('td_code', pc=f'127.0.0.1:{stranger.server_port}', code='1')
-check('a stranger gets neither the key nor the code', failed and len(seen) == 1 and TOKEN not in seen[0], (content, len(seen)))
+check('a stranger gets neither the key nor the code', failed and len(seen) == 1 and TOKEN not in seen[0] and KEY not in seen[0], (content, len(seen)))
 stranger.shutdown()
 
 content, failed = tool('td_code', pc=f'{own}:{PORT}', code='6 * 7')
@@ -126,7 +128,11 @@ check('unknown computer', tool('td_code', pc='no-such-computer', code='1')[1])
 listed = tool('computers')[0][0]['text']
 check('list of computers', socket.gethostname() in listed.splitlines()[0], listed)
 print(listed)
-check('list does not contain the key', TOKEN not in listed)
+check('list does not contain secrets', TOKEN not in listed and KEY not in listed)
+check('the password is not a way in by itself', post(hello, {**GOOD, 'Authorization': f'Bearer {KEY}'})[0] == 401)
+make = text_peers.key_from_password
+check('same password written differently', make('Túnel  Cañón farola-remo') == make('tunel canon FAROLA remo') != make('tunel canon farola rema'))
+check('short password refused', make('framemov2026') is None and make('- - - - - - - - - - - -') is None)
 
 # td_code
 check('expression value', code('1 + 1') == ('2', False), code('1 + 1'))

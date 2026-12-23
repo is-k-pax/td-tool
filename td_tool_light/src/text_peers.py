@@ -1,6 +1,6 @@
 """Calls from one computer to the td_tool_light of another. Pure standard library, used from worker threads.
 
-Both computers hold the same key, and the key never travels. The caller asks for a one-time number, the other side
+Both computers hold the same key, made from the password typed on each one, and it never travels. The caller asks for a one-time number, the other side
 proves that it has the key, and only then the caller sends its request, signed. The address is part of every
 signature, so a computer in the middle cannot pass a request on to a different one.
 """
@@ -16,17 +16,28 @@ import socket
 import subprocess
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 SCHEME = 'TDLight'
 HELLO = '/hello'
 NONCE_SECONDS = 30
 CONNECT_SECONDS = 4
+MIN_PASSWORD = 16     # letters and digits
 ANSWER_SECONDS = 330  # a little more than the other computer waits for its TouchDesigner
 
 
 class PeerError(Exception):
     """The other computer could not be used."""
+
+
+def key_from_password(password):
+    """The key of a password, or None when it is too short. Capitals, accents, spaces and symbols make no difference."""
+    plain = ''.join(c for c in unicodedata.normalize('NFKD', password).casefold() if c.isalnum())
+    if len(plain) < MIN_PASSWORD:
+        return None
+    # Slow on purpose: whoever tries passwords pays this for each one.
+    return hashlib.scrypt(plain.encode('utf-8'), salt=b'td_tool_light', n=2 ** 17, r=8, p=1, maxmem=2 ** 28, dklen=32).hex()
 
 
 def _sign(key, *parts):
@@ -78,13 +89,15 @@ def call(key, address, port, message):
     """Send one JSON-RPC message to another computer and return its result."""
     asked = secrets.token_hex(16)
     status, data = _request(address, port, 'GET', f'{HELLO}?{asked}')
+    if status == 409:
+        raise PeerError('it has no password yet. Type it there, in the Password field of td_tool_light')
     try:
         hello = json.loads(data)
         number, proof = str(hello['nonce']), str(hello['proof'])
     except (ValueError, KeyError, TypeError):
         raise PeerError('it answers, but not with this version of td_tool_light') from None
     if not hmac.compare_digest(proof.encode('utf-8'), _sign(key, 'hello', address, asked, number).encode('utf-8')):
-        raise PeerError('it has a different key')
+        raise PeerError('its password is different from the one of this computer')
     body = json.dumps(message).encode('utf-8')
     digest = hashlib.sha256(body).hexdigest()
     status, data = _request(address, port, 'POST', '/mcp', body, {

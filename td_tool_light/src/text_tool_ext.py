@@ -18,6 +18,7 @@ CALL_TIMEOUT = 300   # seconds a client waits for TouchDesigner
 MAX_OUTPUT = 30000   # characters returned by one call
 DIM_FRAMES = 300     # frames the robot stays dimmed after the last text
 VIEWER_FRAMES = 12   # frames the Op Viewer TOP needs to draw a new operator
+SAVED, NOT_SET = 'Saved on this computer', 'Not set'
 
 
 class Job:
@@ -62,6 +63,7 @@ class LightToolExt:
         """Start, stop or restart the server to match the parameters."""
         self._close_server()
         par = self.ownerComp.par
+        par.Passwordstatus = SAVED if self._key() else NOT_SET
         if not par.Active.eval():
             par.Status = 'Off'
             return
@@ -69,7 +71,7 @@ class LightToolExt:
         host = socket.gethostname()
         self._error_type = module.ToolError
         self._server = module.LightServer(
-            int(par.Port.eval()), self._token(), bool(par.Remote.eval()), bool(par.Localnetwork.eval()), self._submit,
+            int(par.Port.eval()), self._token(), self._key(), bool(par.Remote.eval()), bool(par.Localnetwork.eval()), self._submit,
             f'TouchDesigner {td.app.build} on the computer "{host}", project {td.project.name}. '
             'To work on another computer pass its name as `pc`; the computers tool lists them. '
             'Check which computer and project you are on before changing anything.', self._captures.put,
@@ -270,21 +272,39 @@ class LightToolExt:
             data = numpy.repeat(data[..., :1], 3, axis=2)
         return numpy.ascontiguousarray(data[::-1, :, 2::-1]), note  # bottom-up RGB to top-down BGR
 
-    # ------------------------------------------------------------ key and commands
+    # ------------------------------------------------------------ password and commands
 
-    def _token(self, new=None):
-        """The key shared by all your computers. Kept out of the project so sharing a file never shares it."""
-        path = os.path.join(os.environ['LOCALAPPDATA'], 'td_tool_light', 'token.txt')
-        if not new and os.path.exists(path):
+    def _file(self, name, text=None):
+        """Read or write a file of this computer. Nothing secret is kept in the project, so sharing it shares nothing."""
+        path = os.path.join(os.environ['LOCALAPPDATA'], 'td_tool_light', name)
+        if text is None:
+            if not os.path.exists(path):
+                return ''
             with open(path, encoding='utf-8') as f:
-                saved = f.read().strip()
-            if len(saved) >= 32:
-                return saved
-        token = new or secrets.token_urlsafe(32)
+                return f.read().strip()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, 'w', encoding='utf-8') as f:
-            f.write(token)
-        return token
+            f.write(text)
+        return text
+
+    def _token(self):
+        """What Claude Code uses to enter this computer only. Made once and independent of the password."""
+        saved = self._file('token.txt')
+        return saved if len(saved) >= 32 else self._file('token.txt', secrets.token_urlsafe(32))
+
+    def _key(self):
+        """Made from the password. The password itself is never saved."""
+        return self._file('password.key')
+
+    def _set_password(self, password):
+        par = self.ownerComp.par
+        par.Password = ''  # Never leave it in the project.
+        key = self.ownerComp.op('text_peers').module.key_from_password(password)
+        if key:
+            self._file('password.key', key)
+            if self._server:
+                self._server.key = key
+        par.Passwordstatus = SAVED if key else 'Not changed: too short, use 6 words'
 
     def _command(self, remote):
         par = self.ownerComp.par
@@ -305,24 +325,13 @@ class LightToolExt:
             self.Update()
         elif name == 'Livetext':
             self._clear_screen()
+        elif name == 'Password':
+            password = self.ownerComp.par.Password.eval()
+            if password:
+                self._set_password(password)
 
     def OnPulse(self, name):
-        if name == 'Newkey':
-            self._token(new=secrets.token_urlsafe(32))
-            self.Update()
-            td.ui.status = 'New key. Paste it on your other computers too'
-        elif name == 'Copykey':
-            td.ui.clipboard = self._token()
-            td.ui.status = 'Key copied'
-        elif name == 'Pastekey':
-            key = str(td.ui.clipboard).strip()
-            if re.fullmatch(r'[A-Za-z0-9_-]{40,100}', key):
-                self._token(new=key)
-                self.Update()
-                td.ui.status = 'Key saved on this computer'
-            else:
-                td.ui.status = 'The clipboard has no key. Use Copy Key on your other computer first'
-        elif name in ('Copylocal', 'Copyremote'):
+        if name in ('Copylocal', 'Copyremote'):
             command = self._command(name == 'Copyremote')
             if command:
                 td.ui.clipboard = command

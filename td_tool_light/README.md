@@ -13,14 +13,15 @@ Servidor MCP para que Claude Code trabaje en TouchDesigner, en este PC o en otro
 ## Instalar en un PC
 
 1. Pon `td_tool_light.tox` en tu proyecto. Arranca solo.
-2. Para que tus PC entren unos en otros, todos necesitan la misma clave: `Copy Key` en uno que ya la tenga y `Paste Key` en el nuevo.
+2. Escribe tu contraseña en `Password` y pulsa Enter. Con la misma en todos, tus PC entran unos en otros. Usa 6 palabras al azar; da igual poner mayúsculas, tildes o espacios.
 3. Si en ese PC vas a usar Claude Code, pulsa `Copy Local Command`, pégalo en una terminal y abre una sesión nueva.
 4. Guarda el proyecto.
 
 ## Quién puede entrar
 
-- Siempre hace falta la clave. **Quien la tiene controla todos los PC que la comparten**: el código se ejecuta con los permisos de TouchDesigner.
-- La clave se guarda en `%LOCALAPPDATA%\td_tool_light\token.txt`, fuera del proyecto. Los comandos copiados la llevan dentro: no los compartas.
+- Entre PC hace falta la contraseña. **Quien la sabe controla todos los PC que la usan**: el código se ejecuta con los permisos de TouchDesigner.
+- La contraseña no se guarda en ningún sitio: apúntala. El PC guarda una clave derivada de ella en `%LOCALAPPDATA%\td_tool_light`, fuera del proyecto. Para cambiarla, escribe la nueva en cada PC; Claude Code sigue conectado.
+- `Copy Local Command` y `Copy Remote Command` dan acceso solo a ese PC. No los compartas con quien no deba entrar.
 - `Tailscale`: acepta equipos de tu red de Tailscale.
 - `Local Network`: acepta también equipos de la misma wifi o cable. Viene apagado, porque esa red no cifra lo que se envía.
 - `Live Text` muestra en el componente el código que se ejecuta. Apágalo si compartes pantalla.
