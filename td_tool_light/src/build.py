@@ -32,22 +32,21 @@ def build(folder, name='td_tool_light', port=18770):
     port_par.min, port_par.max, port_par.clampMin, port_par.clampMax = 1024, 65535, True, True
     port_par.normMin, port_par.normMax = 18700, 18800
     add('appendToggle', 'Remote', 'Tailscale',
-        'Accept computers of your Tailscale network that have the same key.', True)
+        'Accept computers of your Tailscale network that have the same password.', True)
     add('appendToggle', 'Localnetwork', 'Local Network',
-        'Also accept computers with the same key on the same wifi or cable, without Tailscale. Turn it on only in networks you trust '
+        'Also accept computers with the same password on the same wifi or cable, without Tailscale. Turn it on only in networks you trust '
         'or where there is no internet: the local network does not encrypt what is sent.', False)
+    add('appendStr', 'Password', 'Password',
+        'Type the same password on all your computers and press Enter: they can then work on each other. Use 6 words that have '
+        'nothing to do with each other. Capitals, accents and spaces make no difference. The field empties itself because the '
+        'password is not kept in the project. Write it on paper: it cannot be read back from here.', '').startSection = True
+    add('appendStr', 'Passwordstatus', 'Password Status', 'Whether this computer has a password.', 'Not set', True)
     add('appendStr', 'Servername', 'Server Name', 'Name that Claude gives to this server.', 'td_light').startSection = True
-    add('appendPulse', 'Copykey', 'Copy Key',
-        'Copy the key of this computer, to paste it on another one. All your computers need the same key. Whoever has it can '
-        'enter all of them.').startSection = True
-    add('appendPulse', 'Pastekey', 'Paste Key', 'Save the copied key on this computer. It stays outside the project.')
-    add('appendPulse', 'Newkey', 'New Key',
-        'Replace the key of this computer. Your other computers cannot enter until you paste the new one there, and Claude has '
-        'to be connected again.')
     add('appendPulse', 'Copylocal', 'Copy Local Command',
-        'Copy the command that connects Claude Code on this computer. It contains the key: do not share it.')
+        'Copy the command that connects Claude Code on this computer. It gives access to this computer: do not share it.')
     add('appendPulse', 'Copyremote', 'Copy Remote Command',
-        'Copy the command that connects Claude Code straight from a computer without TouchDesigner. It contains the key: do not share it.')
+        'Copy the command that connects Claude Code on a computer without TouchDesigner to this one only. It gives access to this computer: '
+        'share it only with whoever should enter.')
 
     add('appendToggle', 'Livetext', 'Live Text',
         'Show the code that Claude runs on the picture of this component. It is never saved in the project.', True).startSection = True
@@ -117,7 +116,7 @@ def build(folder, name='td_tool_light', port=18770):
     note.nodeX, note.nodeY, note.nodeWidth, note.nodeHeight = -40, -460, 1440, 720
     note.par.Titletext = 'td_tool_light'
     note.par.Bodytext = ('MCP server: td_code runs Python, capture returns images, computers lists the others you can work on. '
-                         'All your computers share one key, kept outside the project.')
+                         'All your computers use the same password, which is never saved in the project.')
 
     comp.par.ext0object = "op('./text_tool_ext').module.LightToolExt(me)"
     comp.par.ext0promote = False

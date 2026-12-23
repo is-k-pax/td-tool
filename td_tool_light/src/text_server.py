@@ -85,6 +85,10 @@ TOOLS = [
 ]
 
 
+NO_PASSWORD = ('This computer has no password yet, so it cannot reach the others. The user has to type it in the Password field '
+               'of td_tool_light, the same one on every computer.')
+
+
 class ToolError(Exception):
     """A problem to report to the client as a failed tool call."""
 
@@ -166,16 +170,16 @@ class _Handler(BaseHTTPRequestHandler):
         return client.is_loopback if own.is_loopback else client in TAILSCALE if own in TAILSCALE else client.is_private
 
     def _has_key(self):
-        """Claude sends the key itself. Another td_tool_light sends a signature made with it."""
+        """Claude sends the token of this computer. Another td_tool_light signs with the password they share."""
         owner, header = self.server.owner, self.headers.get('Authorization') or ''
         self.body_hash = None
         if hmac.compare_digest(header.encode('utf-8'), ('Bearer ' + owner.token).encode('utf-8')):
             return True
-        self.body_hash = owner.nonces.accepts(owner.token, self.server.server_address[0], header)
-        return self.body_hash is not None
+        self.body_hash = owner.key and owner.nonces.accepts(owner.key, self.server.server_address[0], header)
+        return bool(self.body_hash)
 
     def _gate(self):
-        """Refuse everything that is not an allowed client with the key."""
+        """Refuse everything that is not an allowed client with the token or the password."""
         if not self._known_address():
             self._refuse(403, 'address not allowed')
         elif self.headers.get('Origin'):
@@ -193,7 +197,10 @@ class _Handler(BaseHTTPRequestHandler):
         path, _, asked = self.path.partition('?')
         owner = self.server.owner
         if path == owner.peers.HELLO and self._known_address() and not self.headers.get('Origin'):
-            self._reply(200, owner.nonces.hello(owner.token, self.server.server_address[0], asked), close=True)
+            if owner.key:
+                self._reply(200, owner.nonces.hello(owner.key, self.server.server_address[0], asked), close=True)
+            else:
+                self._reply(409, {'error': 'no password set'}, close=True)
         elif self._gate():
             self._reply(405)
 
@@ -233,8 +240,8 @@ def _error(request_id, code, text):
 class LightServer:
     """Listens on this computer and, when switched on, on its Tailscale and local network addresses."""
 
-    def __init__(self, port, token, remote, local, submit, instructions, announce, peers, project, build):
-        self.port, self.token, self.remote, self.local = port, token, remote, local
+    def __init__(self, port, token, key, remote, local, submit, instructions, announce, peers, project, build):
+        self.port, self.token, self.key, self.remote, self.local = port, token, key, remote, local
         self.submit, self.instructions, self.announce = submit, instructions, announce
         self.peers, self.nonces, self.project, self.build = peers, peers.Nonces(), project, build
         self.status = 'Starting'
@@ -328,8 +335,10 @@ class LightServer:
         return {'content': [{'type': 'text', 'text': text}], 'isError': True}
 
     def _forward(self, pc, name, args):
+        if not self.key:
+            raise ToolError(NO_PASSWORD)
         try:
-            computer, result = self.peers.forward(self.token, pc, self.port, self.remote, {
+            computer, result = self.peers.forward(self.key, pc, self.port, self.remote, {
                 'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}})
         except self.peers.PeerError as e:
             raise ToolError(f'{pc}: {e}')
@@ -340,7 +349,9 @@ class LightServer:
         lines = [f'{socket.gethostname()} (this computer): ready: {self.project}, TouchDesigner {self.build}']
         if not self.remote:
             return lines[0] + '\nTailscale is off in td_tool_light, so the others are not listed.'
-        return '\n'.join(lines + [f'{n} ({a}): {what}' for n, a, what in self.peers.survey(self.token, self.port)])
+        if not self.key:
+            return f'{lines[0]}\n{NO_PASSWORD}'
+        return '\n'.join(lines + [f'{n} ({a}): {what}' for n, a, what in self.peers.survey(self.key, self.port)])
 
     def _capture(self, args):
         target, window = args.get('target'), args.get('window')
