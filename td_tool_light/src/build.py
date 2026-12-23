@@ -37,8 +37,8 @@ def build(folder, name='td_tool_light', port=18770):
         'Also accept computers with the same password on the same wifi or cable, without Tailscale. Turn it on only in networks you trust '
         'or where there is no internet: the local network does not encrypt what is sent.', False)
     add('appendStr', 'Password', 'Password',
-        'Type the same password on all your computers and press Enter: they can then work on each other. Use 6 words that have '
-        'nothing to do with each other. Capitals, accents and spaces make no difference. The field empties itself because the '
+        'Type the same password on all your computers and press Enter: they can then work on each other. Avoid '
+        'names and dates that others can guess. Capitals, accents and spaces make no difference. The field empties itself because the '
         'password is not kept in the project. Write it on paper: it cannot be read back from here.', '').startSection = True
     add('appendStr', 'Passwordstatus', 'Password Status', 'Whether this computer has a password.', 'Not set', True)
     add('appendStr', 'Servername', 'Server Name', 'Name that Claude gives to this server.', 'td_light').startSection = True

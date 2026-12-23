@@ -175,7 +175,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.body_hash = None
         if hmac.compare_digest(header.encode('utf-8'), ('Bearer ' + owner.token).encode('utf-8')):
             return True
-        self.body_hash = owner.key and owner.nonces.accepts(owner.key, self.server.server_address[0], header)
+        self.body_hash = owner.key and owner.sessions.accepts(header)
         return bool(self.body_hash)
 
     def _gate(self):
@@ -197,10 +197,13 @@ class _Handler(BaseHTTPRequestHandler):
         path, _, asked = self.path.partition('?')
         owner = self.server.owner
         if path == owner.peers.HELLO and self._known_address() and not self.headers.get('Origin'):
-            if owner.key:
-                self._reply(200, owner.nonces.hello(owner.key, self.server.server_address[0], asked), close=True)
-            else:
-                self._reply(409, {'error': 'no password set'}, close=True)
+            if not owner.key:
+                return self._reply(409, {'error': 'no password set'}, close=True)
+            try:
+                hello = owner.sessions.hello(owner.key, self.server.server_address[0], self.client_address[0], asked)
+            except ValueError:
+                return self._reply(400, {'error': 'invalid hello'}, close=True)
+            self._reply(200 if hello else 429, hello or {'error': 'too many attempts'}, close=True)
         elif self._gate():
             self._reply(405)
 
@@ -243,7 +246,7 @@ class LightServer:
     def __init__(self, port, token, key, remote, local, submit, instructions, announce, peers, project, build):
         self.port, self.token, self.key, self.remote, self.local = port, token, key, remote, local
         self.submit, self.instructions, self.announce = submit, instructions, announce
-        self.peers, self.nonces, self.project, self.build = peers, peers.Nonces(), project, build
+        self.peers, self.sessions, self.project, self.build = peers, peers.Sessions(), project, build
         self.status = 'Starting'
         self.connections = set()
         self._listeners = {}
