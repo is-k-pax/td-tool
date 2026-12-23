@@ -304,7 +304,8 @@ class LightToolExt:
             self._file('password.key', key)
             if self._server:
                 self._server.key = key
-        par.Passwordstatus = SAVED if key else 'Not changed: too short, use 6 words'
+                self._server.sessions.reset()
+        par.Passwordstatus = SAVED if key else 'Not changed: use at least 4 letters or numbers'
 
     def _command(self, remote):
         par = self.ownerComp.par

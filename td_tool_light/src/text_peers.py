@@ -1,8 +1,10 @@
 """Calls from one computer to the td_tool_light of another. Pure standard library, used from worker threads.
 
-Both computers hold the same key, made from the password typed on each one, and it never travels. The caller asks for a one-time number, the other side
-proves that it has the key, and only then the caller sends its request, signed. The address is part of every
-signature, so a computer in the middle cannot pass a request on to a different one.
+Both computers hold the same key, made from the password typed on each one, and it never travels. They agree on a
+one-time session with SPEKE, a password-authenticated Diffie-Hellman exchange: what goes through the network does not
+let anyone try passwords on their own computer, so each guess needs a new visit here, and those are limited. The
+caller sends its request only after the other side has proved that it knows the password. The address is part of the
+exchange, so a computer in the middle cannot pass a request on to a different one.
 """
 import hashlib
 import hmac
@@ -21,9 +23,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 SCHEME = 'TDLight'
 HELLO = '/hello'
-NONCE_SECONDS = 30
+SESSION_SECONDS = 30
+WAIT_SECONDS = 600     # wrong attempts of one computer are remembered this long
+CLIENT_TRIES = 10
+HOURLY_TRIES = 60      # from all computers together
 CONNECT_SECONDS = 4
-MIN_PASSWORD = 16     # letters and digits
+MIN_PASSWORD = 4       # letters and digits
 ANSWER_SECONDS = 330  # a little more than the other computer waits for its TouchDesigner
 
 
@@ -44,31 +49,74 @@ def _sign(key, *parts):
     return hmac.new(key.encode('utf-8'), '|'.join(parts).encode('utf-8'), hashlib.sha256).hexdigest()
 
 
+# RFC 3526, group 14: a safe prime of 2048 bits.
+PRIME = int(
+    'FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B'
+    '302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7EDEE386BFB5A899FA5AE9F24117C4B1FE6'
+    '49286651ECE45B3DC2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F83655D23DCA3AD961C62F356208552BB9ED529077096966D'
+    '670C354E4ABC9804F1746C08CA18217C32905E462E36CE3BE39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9DE2BCBF695581718'
+    '3995497CEA956AE515D2261898FA051015728E5A8AACAA68FFFFFFFFFFFFFFFF', 16)
+
+
+def _half(key, address):
+    """(secret, public) of one side. The base comes from the password, so the public number says nothing about it."""
+    base = pow(int.from_bytes(hashlib.shake_256(f'td_tool_light|{address}|{key}'.encode('utf-8')).digest(272), 'big'), 2, PRIME)
+    secret = secrets.randbits(512)
+    return secret, pow(base, secret, PRIME)
+
+
+def _session(secret, other, address, caller, answerer):
+    """Key shared by both sides when they used the same password."""
+    if not 1 < other < PRIME - 1:
+        raise ValueError('not a valid number')
+    return hashlib.sha256(f'{address}|{caller:x}|{answerer:x}|{pow(other, secret, PRIME):x}'.encode('utf-8')).hexdigest()
+
+
 # ---------------------------------------------------------------- side that answers
 
-class Nonces:
-    """One-time numbers given to callers."""
+class Sessions:
+    """One-time sessions given to callers. One that is never used counts as a wrong password."""
 
     def __init__(self):
-        self._given, self._lock = {}, threading.Lock()
+        self._lock = threading.Lock()
+        self.reset()
 
-    def hello(self, key, address, asked):
-        number, now = secrets.token_hex(16), time.monotonic()
+    def reset(self):
         with self._lock:
-            self._given = {n: t for n, t in list(self._given.items())[-500:] if t > now}
-            self._given[number] = now + NONCE_SECONDS
-        return {'nonce': number, 'proof': _sign(key, 'hello', address, asked[:64], number)}
+            self._given, self._unused = {}, []
 
-    def accepts(self, key, address, header):
+    def hello(self, key, address, client, asked):
+        """The answer to a caller, or None when there have been too many wrong attempts."""
+        caller = int(asked[:600], 16)
+        now = time.monotonic()
+        with self._lock:
+            self._unused = [u for u in self._unused if now - u[0] < 3600]
+            recent = [u for u in self._unused if u[1] == client and now - u[0] < WAIT_SECONDS]
+            if len(recent) >= CLIENT_TRIES or len(self._unused) >= HOURLY_TRIES:
+                return None
+            number = secrets.token_hex(16)
+            self._unused.append((now, client, number))
+        secret, public = _half(key, address)
+        session = _session(secret, caller, address, caller, public)
+        with self._lock:
+            self._given = {n: g for n, g in self._given.items() if g[0] > now}
+            self._given[number] = (now + SESSION_SECONDS, session)
+        return {'number': number, 'public': f'{public:x}', 'proof': _sign(session, 'hello', number)}
+
+    def accepts(self, header):
         """The hash that the body must have, or None when the signature is not valid."""
         parts = header.split(' ')
         if len(parts) != 4 or parts[0] != SCHEME:
             return None
         _, number, digest, signature = parts
-        if not hmac.compare_digest(signature.encode('utf-8'), _sign(key, 'call', address, number, digest).encode('utf-8')):
+        with self._lock:
+            until, session = self._given.pop(number, (0, ''))
+        if until < time.monotonic() or not hmac.compare_digest(
+                signature.encode('utf-8'), _sign(session, 'call', number, digest).encode('utf-8')):
             return None
         with self._lock:
-            return digest if self._given.pop(number, 0) > time.monotonic() else None
+            self._unused = [u for u in self._unused if u[2] != number]
+        return digest
 
 
 # ---------------------------------------------------------------- side that calls
@@ -87,22 +135,26 @@ def _request(address, port, method, path, body=None, headers=None, seconds=CONNE
 
 def call(key, address, port, message):
     """Send one JSON-RPC message to another computer and return its result."""
-    asked = secrets.token_hex(16)
-    status, data = _request(address, port, 'GET', f'{HELLO}?{asked}')
+    secret, public = _half(key, address)
+    status, data = _request(address, port, 'GET', f'{HELLO}?{public:x}')
     if status == 409:
         raise PeerError('it has no password yet. Type it there, in the Password field of td_tool_light')
+    if status == 429:
+        raise PeerError(f'too many attempts with a wrong password. Wait {WAIT_SECONDS // 60} minutes, or type the password there again')
     try:
         hello = json.loads(data)
-        number, proof = str(hello['nonce']), str(hello['proof'])
+        number, proof = str(hello['number']), str(hello['proof'])
+        answerer = int(hello['public'][:600], 16)
+        session = _session(secret, answerer, address, public, answerer)
     except (ValueError, KeyError, TypeError):
         raise PeerError('it answers, but not with this version of td_tool_light') from None
-    if not hmac.compare_digest(proof.encode('utf-8'), _sign(key, 'hello', address, asked, number).encode('utf-8')):
+    if not hmac.compare_digest(proof.encode('utf-8'), _sign(session, 'hello', number).encode('utf-8')):
         raise PeerError('its password is different from the one of this computer')
     body = json.dumps(message).encode('utf-8')
     digest = hashlib.sha256(body).hexdigest()
     status, data = _request(address, port, 'POST', '/mcp', body, {
         'Content-Type': 'application/json',
-        'Authorization': f'{SCHEME} {number} {digest} {_sign(key, "call", address, number, digest)}'}, ANSWER_SECONDS)
+        'Authorization': f'{SCHEME} {number} {digest} {_sign(session, "call", number, digest)}'}, ANSWER_SECONDS)
     if status != 200:
         raise PeerError(f'it refused the request ({status})')
     reply = json.loads(data)

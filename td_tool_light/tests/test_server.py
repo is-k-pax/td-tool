@@ -90,25 +90,50 @@ except text_peers.PeerError as e:
     check('another key is noticed', 'different' in str(e), e)
 
 
-def signed(key, address, body, sent=None, number=None):
-    number = number or json.loads(text_peers._request(own, PORT, 'GET', '/hello?abc')[1])['nonce']
-    digest = hashlib.sha256(json.dumps(body).encode()).hexdigest()
-    header = f"TDLight {number} {digest} {text_peers._sign(key, 'call', address, number, digest)}"
-    return post(sent or body, {**GOOD, 'Authorization': header}, address=own)[0], number
+RESET = "next(c for c in root.findChildren(type=baseCOMP, name='td_tool_light*') if str(c.par.Status).startswith('On')).ext.LightToolExt._server.sessions.reset()"
+code(RESET)
+
+
+def signed(key, address, body, sent=None, again=None):
+    """Status of a hand-made signed call, and its header to use it again."""
+    if not again:
+        secret, public = text_peers._half(key, address)
+        hello_ = json.loads(text_peers._request(own, PORT, 'GET', f'/hello?{public:x}')[1])
+        answerer = int(hello_['public'], 16)
+        session = text_peers._session(secret, answerer, address, public, answerer)
+        digest = hashlib.sha256(json.dumps(body).encode()).hexdigest()
+        again = f"TDLight {hello_['number']} {digest} {text_peers._sign(session, 'call', hello_['number'], digest)}"
+    return post(sent or body, {**GOOD, 'Authorization': again}, address=own)[0], again
 
 
 status, used = signed(KEY, own, ping)
-check('signature accepted once', status == 200 and signed(KEY, own, ping, number=used)[0] == 401)
+check('signature accepted once', status == 200 and signed(KEY, own, ping, again=used)[0] == 401)
 check('signature with another key gives 401', signed('x' * 43, own, ping)[0] == 401)
 check('signature for another address gives 401', signed(KEY, '100.64.0.1', ping)[0] == 401)
 check('changed request gives 401', signed(KEY, own, ping, sent=hello)[0] == 401)
 check('hello from a web page is refused', post('', {'Origin': 'https://example.com'}, '/hello?a', 'GET')[0] in (401, 403))
+check('invalid numbers are refused', [text_peers._request(own, PORT, 'GET', f'/hello?{n}')[0] for n in ('', 'zz', '0', '1', f'{text_peers.PRIME - 1:x}')] == [400] * 5)
+code(RESET)
+check('many good calls are never blocked', all(text_peers.call(KEY, own, PORT, ping) for _ in range(15)))
+tries = []
+for _ in range(12):
+    try:
+        text_peers.call('x' * 43, own, PORT, ping)
+    except text_peers.PeerError as e:
+        tries.append('too many' in str(e))
+check('ten wrong passwords and then blocked', tries == [False] * 10 + [True] * 2, tries)
+try:
+    text_peers.call(KEY, own, PORT, ping)
+    check('blocked even with the right one', False)
+except text_peers.PeerError:
+    check('blocked even with the right one', True)
+code(RESET)
 
 seen = []
 class Stranger(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         seen.append(str(self.headers) + self.path)
-        body = json.dumps({'nonce': 'a', 'proof': 'b'}).encode()
+        body = json.dumps({'number': 'a', 'proof': 'b', 'public': 'abc'}).encode()
         self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         seen.append('POST ' + str(self.headers)); self.send_response(500); self.end_headers()
@@ -132,7 +157,7 @@ check('list does not contain secrets', TOKEN not in listed and KEY not in listed
 check('the password is not a way in by itself', post(hello, {**GOOD, 'Authorization': f'Bearer {KEY}'})[0] == 401)
 make = text_peers.key_from_password
 check('same password written differently', make('Túnel  Cañón farola-remo') == make('tunel canon FAROLA remo') != make('tunel canon farola rema'))
-check('short password refused', make('framemov2026') is None and make('- - - - - - - - - - - -') is None)
+check('short password refused', make('sol') is None and make('farola') and make('- - - - - - - - - - - -') is None)
 
 # td_code
 check('expression value', code('1 + 1') == ('2', False), code('1 + 1'))
